@@ -4,14 +4,15 @@ import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { api } from '@/lib/api';
 import { Txt, Sel } from '@/components/ui';
-import DocForm, { downloadDoc } from '@/components/DocForm';
+import DocForm, { downloadDoc, buildDocBlobUrl, missingDocSettings } from '@/components/DocForm';
+import PdfPreviewModal from '@/components/PdfPreviewModal';
 import { DOC_TYPES } from '@/lib/docdefs';
 import { PAY_MODES, EXPENSE_CATS, STATUSES } from '@/lib/options';
 import { totalValue, money, inr, fmtDate, today, num } from '@/lib/calc';
 
 export default function ExportPage() {
   const { id } = useParams(); const router = useRouter();
-  const [data, setData] = useState(null); const [s, setS] = useState(null); const [tab, setTab] = useState('docs'); const [open, setOpen] = useState(null); const [err, setErr] = useState('');
+  const [data, setData] = useState(null); const [s, setS] = useState(null); const [tab, setTab] = useState('docs'); const [open, setOpen] = useState(null); const [preview, setPreview] = useState(null); const [err, setErr] = useState('');
   const load = useCallback(async () => { const [x, st] = await Promise.all([api(`/exports/${id}`), api('/settings')]); setData(x); setS(st); }, [id]);
   useEffect(() => { load().catch((e) => setErr(e.message)); }, [load]);
   if (err) return <main className="wrap"><div className="err">{err}</div></main>;
@@ -21,6 +22,19 @@ export default function ExportPage() {
   const received = data.payments.reduce((a, p) => a + num(p.amount), 0), recInr = data.payments.reduce((a, p) => a + num(p.amount) * num(p.rate), 0);
   const spent = data.expenses.reduce((a, p) => a + num(p.amount), 0);
   const del = async () => { if (window.confirm('Delete this export with all its documents, payments and expenses?')) { await api(`/exports/${id}`, 'DELETE'); router.push('/'); } };
+  const viewDoc = async (t, d) => {
+    try {
+      const ctx = { s, ex, d: d.data, n: d.number, docs, ref: data.export.ref };
+      const url = await buildDocBlobUrl(t.type, ctx);
+      setPreview({
+        url,
+        title: `${t.label} — ${d.number}`,
+        miss: missingDocSettings(t.type, ctx),
+        downloadLabel: 'Download PDF',
+        onDownload: () => downloadDoc(t.type, ctx),
+      });
+    } catch (e) { setErr(e.message); }
+  };
   return (
     <main className="wrap">
       <div className="row"><div className="sp"><h1>{data.export.ref}</h1><p className="sub">{ex.buyer.name}, {ex.shipment.destCountry}. {ex.items.map((i) => i.product).join(', ')}.</p></div>
@@ -37,10 +51,13 @@ export default function ExportPage() {
         <div key={t.type}>
           <div className="card"><div className="row"><div className="sp"><b>{t.label}</b><div className="sub" style={{ margin: 0 }}>{t.note}</div></div>
             {d ? <span className="pill ok">{d.number}</span> : <span className="pill warn">Not created</span>}
+            {d && <button className="btn alt sm" onClick={() => viewDoc(t, d)}>View PDF</button>}
             {d && <button className="btn alt sm" onClick={() => downloadDoc(t.type, { s, ex, d: d.data, n: d.number, docs, ref: data.export.ref })}>Download PDF</button>}
             <button className="btn sm" onClick={() => setOpen(open === t.type ? null : t.type)}>{d ? 'Edit' : 'Create'}</button></div></div>
-          {open === t.type && <DocForm key={t.type + (d?.id || 0)} type={t.type} exportId={Number(id)} ex={ex} settings={s} docs={docs} existing={d} onSaved={load} onClose={() => setOpen(null)} />}
+          {open === t.type && <DocForm key={t.type + (d?.id || 0)} type={t.type} label={t.label} exportId={Number(id)} exportRef={data.export.ref} ex={ex} settings={s} docs={docs} existing={d} onSaved={load} onClose={() => setOpen(null)} />}
         </div>); })}
+
+      <PdfPreviewModal preview={preview} onClose={() => setPreview(null)} />
 
       {tab === 'pay' && <Ledger kind="payments" id={id} rows={data.payments} cur={cur} reload={load} extra={<div className="card"><b>Balance due: {money(total - received)} {cur}</b><span className="sub"> &nbsp;Received {money(received)} of {money(total)} {cur}</span></div>} />}
       {tab === 'exp' && <Ledger kind="expenses" id={id} rows={data.expenses} cur="INR" reload={load} extra={<div className="card"><b>Total expenses: {inr(spent)}</b></div>} />}

@@ -3,30 +3,58 @@ import { useState } from 'react';
 import { api } from '@/lib/api';
 import { Txt, Sel, Area, Chk } from '@/components/ui';
 import { FIELDS, docDefaults } from '@/lib/docdefs';
+import PdfPreviewModal from '@/components/PdfPreviewModal';
 
-export async function downloadDoc(type, ctx) {
-  const { buildPdf } = await import('@/lib/pdf');
+export function missingDocSettings(type, ctx) {
   const s = ctx.s, miss = [];
   if (!s.reg.iec && ['commercial', 'packing'].includes(type)) miss.push('IEC');
   if (!s.bank.swift && (type === 'commercial' || (type === 'proforma' && ctx.d.showBank))) miss.push('SWIFT code');
   if (type === 'commercial' && ctx.d.tax !== 'igst' && ctx.d.tax !== 'exempt' && (!s.reg.lutArn || !s.reg.lutDate)) miss.push('LUT ARN and date');
+  return miss;
+}
+
+export async function buildDocBlobUrl(type, ctx) {
+  const { buildPdf } = await import('@/lib/pdf');
+  const pdf = buildPdf(type, ctx);
+  return URL.createObjectURL(pdf.output('blob'));
+}
+
+export async function downloadDoc(type, ctx) {
+  const { buildPdf } = await import('@/lib/pdf');
+  const miss = missingDocSettings(type, ctx);
   if (miss.length && !window.confirm(`These details are not added in Settings yet: ${miss.join(', ')}.\nThey will print as blank lines. Download anyway?`)) return;
   const pdf = buildPdf(type, ctx);
   pdf.save(`${ctx.n.replace(/\//g, '-')}.pdf`);
 }
 
-export default function DocForm({ type, exportId, ex, settings, docs, existing, onSaved, onClose }) {
+export default function DocForm({ type, label, exportId, exportRef = '', ex, settings, docs, existing, onSaved, onClose }) {
   const [d, setD] = useState(() => ({ ...docDefaults(type, ex, settings, docs), ...(existing?.data || {}) }));
-  const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(''); const [busy, setBusy] = useState(false); const [preview, setPreview] = useState(null);
   const set = (k, v) => setD((p) => ({ ...p, [k]: v }));
   const save = async (dl) => {
     setBusy(true); setErr('');
     try {
       const r = await api('/docs', 'POST', { exportId, type, data: d });
       await onSaved();
-      if (dl) await downloadDoc(type, { s: settings, ex, d: r.data, n: r.number, docs, ref: '' });
+      if (dl) await downloadDoc(type, { s: settings, ex, d: r.data, n: r.number, docs, ref: exportRef });
       if (!dl) onClose(); else setBusy(false);
     } catch (e) { setErr(e.message); setBusy(false); }
+  };
+  const viewPdf = async () => {
+    setBusy(true); setErr('');
+    try {
+      const previewData = type === 'contract' && !d.poNo ? { ...d, poNo: 'DRAFT' } : d;
+      const ctx = { s: settings, ex, d: previewData, n: existing?.number || 'DRAFT', docs, ref: exportRef };
+      const url = await buildDocBlobUrl(type, ctx);
+      setPreview({
+        url,
+        title: `${label || type} — ${existing?.number || 'Draft preview'}`,
+        miss: missingDocSettings(type, ctx),
+        downloadLabel: 'Save and download PDF',
+        onDownload: () => { setPreview(null); save(true); },
+      });
+    } catch (e) { setErr(e.message); }
+    setBusy(false);
   };
   const farmers = ex.farmers || [];
   const rows = d.rows || [];
@@ -65,8 +93,10 @@ export default function DocForm({ type, exportId, ex, settings, docs, existing, 
         {farmers.length > 0 && <button className="btn alt sm" style={{ marginTop: 8 }} onClick={() => setD((p) => ({ ...p, rows: [...(p.rows || []), { farmer: 0, doseUnit: 'ml/litre', crop: ex.items[0]?.product || '' }] }))}>Add spray entry</button>}</div>)}
       <div className="row" style={{ marginTop: 16 }}>
         <button className="btn" disabled={busy} onClick={() => save(true)}>{busy ? 'Working…' : 'Save and download PDF'}</button>
+        <button className="btn alt" disabled={busy} onClick={viewPdf}>View PDF</button>
         <button className="btn alt" disabled={busy} onClick={() => save(false)}>Save</button>
         <button className="btn alt" disabled={busy} onClick={onClose}>Cancel</button></div>
+      <PdfPreviewModal preview={preview} onClose={() => setPreview(null)} />
     </div>
   );
 }
